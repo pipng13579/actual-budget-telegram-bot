@@ -61,6 +61,8 @@ if (reference) {
   const endpoint = process.env.ACTUAL_SERVER_URL;
   report.reference = record ? { id: reference, route: record.budgetKey, status: record.status,
     date: record.date ?? null, account: record.accountLabel ?? null,
+    errorCode: record.errorCode ?? null, errorStage: record.errorStage ?? null,
+    writeAttempted: record.writeAttempted ?? null,
     localConfirmed: record.localConfirmed ?? null, syncAcknowledged: record.syncAcknowledged ?? null,
     targetMatchesCurrentConfig: record.configIdentity && configuredBudget?.syncId && endpoint
       ? record.configIdentity === configIdentity(endpoint, configuredBudget) : null,

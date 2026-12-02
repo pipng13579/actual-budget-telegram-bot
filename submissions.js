@@ -11,17 +11,35 @@ export const submissionId = ({ botId, chatId, userId, budgetKey, messageId }) =>
 };
 export const configIdentity = (endpoint, budget) => hash([endpoint, budget.key, budget.syncId]);
 const fail = code => { throw Object.assign(new Error(code), { safeCode: code }); };
-const transientCodes = new Set(['ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN', 'ECONNREFUSED']);
+const networkCodes = new Set(['ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN', 'ECONNREFUSED']);
+const transientCodes = new Set([...networkCodes, 'ACTUAL_NETWORK_ERROR']);
 const internalCodes = new Set(['INVALID_QUERY_RESULT', 'ORIGIN_COLLISION', 'ORIGIN_NOT_FOUND',
   'IDENTITY_MISMATCH', 'TRANSACTION_DELETED', 'STORED_FIELDS_MISMATCH', 'TARGET_CONFIGURATION_CHANGED',
   'INVALID_DATE', 'INVALID_PAYLOAD', 'INVALID_ACCOUNT', 'INVALID_AMOUNT', 'INVALID_PAYEE',
   'INVALID_CATEGORY', 'UNEXPECTED_ORIGIN', 'INVALID_INSERT_RESULT', 'UNSUPPORTED_RULE_RESULT',
   'INVALID_SYNC_RESULT', 'TRANSACTION_CHANGED', 'UNDO_UNPROVEN', 'UNDO_EXTERNALLY_CHANGED', 'DELETE_NOT_VERIFIED']);
+const actualReasons = new Map([
+  ['network', 'ACTUAL_NETWORK_ERROR'], ['network-failure', 'ACTUAL_NETWORK_ERROR'],
+  ['download-failure', 'ACTUAL_NETWORK_ERROR'], ['budget-list-unavailable', 'ACTUAL_BUDGET_LIST_UNAVAILABLE'],
+  ['opening-budget', 'ACTUAL_BUDGET_OPEN_FAILED'], ['loading-budget', 'ACTUAL_BUDGET_LOAD_FAILED'],
+  ['out-of-sync-migrations', 'ACTUAL_SCHEMA_MISMATCH'], ['out-of-sync-data', 'ACTUAL_SCHEMA_MISMATCH'],
+  ['invalid-schema', 'ACTUAL_SCHEMA_MISMATCH'], ['out-of-sync', 'ACTUAL_OUT_OF_SYNC'],
+  ['internal', 'ACTUAL_SERVER_ERROR'], ['clock-drift', 'ACTUAL_CLOCK_DRIFT'],
+  ['budget-not-found', 'INVALID_SYNC_ID'], ['file-not-found', 'INVALID_SYNC_ID'],
+  ['unauthorized', 'AUTHENTICATION_ERROR'], ['token-expired', 'AUTHENTICATION_ERROR'],
+  ['old-key-style', 'ENCRYPTION_ERROR'], ['decrypt-failure', 'ENCRYPTION_ERROR'], ['encrypt-failure', 'ENCRYPTION_ERROR'],
+]);
 export function safeCode(error) {
   if (internalCodes.has(error?.safeCode)) return error.safeCode;
-  if (transientCodes.has(error?.code)) return error.code;
-  if (transientCodes.has(error?.cause?.code)) return error.cause.code;
+  if (networkCodes.has(error?.code)) return error.code;
+  if (networkCodes.has(error?.cause?.code)) return error.cause.code;
   const message = String(error?.message || '');
+  const actualReason = error?.actualReason ?? (error?.type === 'PostError' ? error.reason
+    : message.match(/^(?:Authentication failed: )?([a-z-]+)$/)?.[1]);
+  if (actualReasons.has(actualReason)) return actualReasons.get(actualReason);
+  if (error?.code === 'SQLITE_BUSY' || error?.code === 'SQLITE_LOCKED') return 'ACTUAL_CACHE_BUSY';
+  if (error?.code === 'SQLITE_CORRUPT' || error?.code === 'SQLITE_NOTADB') return 'ACTUAL_CACHE_INVALID';
+  if (error?.code === 'ENOSPC' || error?.code === 'SQLITE_FULL') return 'STORAGE_FULL';
   if (/\bESOCKETTIMEDOUT\b/.test(message)) return 'ETIMEDOUT';
   const networkCode = message.match(/\b(ECONNRESET|ETIMEDOUT|EAI_AGAIN|ECONNREFUSED)\b/)?.[1];
   if (networkCode) return networkCode;
@@ -38,6 +56,21 @@ export function safeCode(error) {
 const fields = ['id', 'account', 'date', 'amount', 'payee', 'category', 'notes', 'imported_id',
   'imported_payee', 'cleared', 'reconciled', 'transfer_id', 'is_parent', 'is_child'];
 const fingerprint = row => hash(fields.map(k => row[k] ?? null));
+const budgetErrors = new Map([
+  ['ACTUAL_NETWORK_ERROR', 'The bot could not reach the Actual Budget server.'],
+  ['ACTUAL_BUDGET_LIST_UNAVAILABLE', 'The bot could not load the budget list from the Actual server.'],
+  ['ACTUAL_SCHEMA_MISMATCH', 'This budget uses a database schema the bot’s Actual API cannot load.'],
+  ['ACTUAL_BUDGET_OPEN_FAILED', 'Actual could not open the local budget cache.'],
+  ['ACTUAL_BUDGET_LOAD_FAILED', 'Actual failed while loading the budget.'],
+  ['ACTUAL_OUT_OF_SYNC', 'Actual reported that the budget is out of sync.'],
+  ['ACTUAL_SERVER_ERROR', 'The Actual server returned an internal error.'],
+  ['ACTUAL_CLOCK_DRIFT', 'Actual rejected sync because the device clocks differ.'],
+  ['ACTUAL_CACHE_BUSY', 'The local budget cache is busy.'],
+  ['ACTUAL_CACHE_INVALID', 'Actual could not read the local budget database.'],
+  ['AUTHENTICATION_ERROR', 'The Actual server rejected the bot’s login.'],
+  ['ENCRYPTION_ERROR', 'Actual could not unlock this budget.'],
+  ['INVALID_SYNC_ID', 'Actual could not find the configured budget.'],
+]);
 
 export function outcomeText(record) {
   const ref = `Reference: ${record.id}`;
@@ -56,6 +89,10 @@ export function outcomeText(record) {
   if (record.syncAcknowledged) return `Sync completed, but verification failed (${record.errorCode}). Do not resend; ${ref}`;
   if (record.localConfirmed) return `Saved locally${record.legs.length > 1 ? ' (transfer may be partial)' : ''}; server sync is not confirmed (${record.errorCode}). Do not resend. ${ref}`;
   if (record.writeAttempted) return `Submission outcome could not be confirmed (${record.errorCode}). Do not resend; ${ref}`;
+  if (record.nextRetryAt) return `Not added yet (${record.errorCode}). The bot will retry this expense. Do not resend. ${ref}`;
+  const budgetError = budgetErrors.get(record.errorCode);
+  if (budgetError) return `Not added: ${budgetError} ${ref}`;
+  if (record.errorStage === 'open') return `Not added: Could not open ${record.budgetLabel} (${record.errorCode}). ${ref}`;
   return `Not added: ${record.errorCode || 'validation failed'}. Check the configured budget/account or input. ${ref}`;
 }
 
@@ -198,12 +235,13 @@ export function createSubmissionService({ api, journal, withBudget, identityForB
           const row = await verify(leg);
           if (fingerprint(row) !== leg.fingerprint) fail('TRANSACTION_CHANGED');
         }
-        record.status = 'verified'; record.errorCode = null;
+        record.status = 'verified'; record.errorCode = null; record.errorStage = null;
         save(record);
       });
     } catch (error) {
       if (error.simulatedCrash) throw error;
       record.errorCode = error.code === 'CANCELLED' ? 'CANCELLED' : safeCode(error);
+      record.errorStage = stage;
       record.status = record.writeAttempted ? 'uncertain' : record.errorCode === 'CANCELLED' ? 'cancelled' : 'not_added';
       // Only known transient errors schedule bounded, durable retries.
       if (transientCodes.has(record.errorCode) && record.attempt < 4) {

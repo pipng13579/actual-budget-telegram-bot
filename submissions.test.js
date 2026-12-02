@@ -119,6 +119,26 @@ test('validation/open failure has no write and leaves the queue usable', async t
   assert.equal((await f.service.submit(request(2))).status, 'verified');
 });
 
+test('an Actual network failure during budget opening tells the user when recovery will retry', async t => {
+  let now = 1000;
+  let unavailable = true;
+  const f = fixture(t, { now: () => now, withBudget: async (_key, run) => {
+    if (unavailable) throw Object.assign(new Error('contains secret'), { actualReason: 'network-failure' });
+    return run({ categoryMap: { 'food & drinks': 'cat' } });
+  } });
+  const result = await f.service.submit(request());
+  assert.equal(result.errorStage, 'open');
+  assert.equal(result.errorCode, 'ACTUAL_NETWORK_ERROR');
+  assert.equal(f.calls.writes, 0);
+  assert.match(outcomeText(result), /Not added yet.*will retry.*Do not resend/);
+  now = result.nextRetryAt;
+  unavailable = false;
+  await f.service.recover();
+  assert.equal(f.journal.get(result.id).status, 'verified');
+  assert.equal(f.journal.get(result.id).errorStage, null);
+  assert.equal(f.calls.writes, 1);
+});
+
 test('undo protects provenance, external edits, reconciled entries, and repeated delivery', async t => {
   const f = fixture(t);
   const first = await f.service.submit(request());

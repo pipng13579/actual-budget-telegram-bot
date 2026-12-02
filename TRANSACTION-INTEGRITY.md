@@ -163,6 +163,13 @@ which runs its normal initial sync and background services. It queries the resul
 cache and reports the installed API/server version where obtainable. An absent
 remote row can still exist as an unsynced row in the running cache.
 
+An `open` failure on a first attempt with `not_added` occurs before transaction
+validation or insertion. New journal entries record the failed stage and error
+code. The patched API checks the budget-load result before syncing and preserves
+the failure reason so the bot can report cache, schema, authentication and server
+errors separately. Temporary network failures can be retried through the original
+submission; the reply says when a retry is pending.
+
 Collect the following missing evidence per affected route, with secrets redacted:
 
 * Narrow log window around the incident: original Actual error, initialization and

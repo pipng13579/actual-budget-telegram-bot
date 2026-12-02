@@ -1,13 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import * as api from '@actual-app/api';
 import { SubmissionJournal } from './submission-journal.js';
-import { createSubmissionService } from './submissions.js';
+import { createSubmissionService, outcomeText, safeCode } from './submissions.js';
+import { installApiLogRedaction, redactedApi } from './api-logging.js';
 
 test('Actual 26.7.0: non-reconciling insertion, persistent identities, rules and deletion', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'telegram-api-test-'));
@@ -68,6 +69,47 @@ test('Actual 26.7.0: non-reconciling insertion, persistent identities, rules and
     } finally { journal.close(); }
   } finally {
     await api.shutdown();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('Actual 26.7.0: cached budget schema mismatch aborts before the expense write', async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'telegram-budget-open-test-'));
+  const warnings = t.mock.method(console, 'warn', () => {});
+  t.mock.method(console, 'error', () => {});
+  const restore = installApiLogRedaction();
+  const clientApi = redactedApi(api);
+  const journal = new SubmissionJournal(join(directory, 'journal'));
+  try {
+    const client = await clientApi.init({ dataDir: directory, verbose: false });
+    await clientApi.runImport('SYNTHETIC MIGRATION TEST', async () => {});
+    const { id } = (await clientApi.getBudgets()).find(budget => budget.name === 'SYNTHETIC MIGRATION TEST');
+    client.db.execQuery('INSERT INTO __migrations__ (id) VALUES (9999999999999)');
+    await clientApi.shutdown();
+    const metadata = join(directory, id, 'metadata.json');
+    const syncId = randomUUID();
+    writeFileSync(metadata, JSON.stringify({ ...JSON.parse(readFileSync(metadata, 'utf8')), groupId: syncId }));
+
+    await clientApi.init({ dataDir: directory, verbose: false });
+    const open = () => clientApi.downloadBudget(syncId);
+    await assert.rejects(open, error => error.actualReason === 'out-of-sync-migrations' && safeCode(error) === 'ACTUAL_SCHEMA_MISMATCH');
+
+    const events = [];
+    const service = createSubmissionService({ api: clientApi, journal, withBudget: open,
+      identityForBudget: () => 'config', log: event => events.push(event) });
+    const result = await service.submit({ id: 'synthetic-open-failure', configIdentity: 'config',
+      budgetKey: 'user1', budgetLabel: 'Synthetic', legs: [] });
+    assert.equal(result.status, 'not_added');
+    assert.equal(result.writeAttempted, false);
+    assert.equal(result.errorStage, 'open');
+    assert.match(outcomeText(result), /database schema the bot’s Actual API cannot load/);
+    assert.deepEqual(events[0].ids, []);
+    assert.equal(events[0].code, 'ACTUAL_SCHEMA_MISMATCH');
+    assert.ok(warnings.mock.calls.some(call => call.arguments[0].includes('ACTUAL_SCHEMA_MISMATCH')));
+  } finally {
+    await clientApi.shutdown();
+    journal.close();
+    restore();
     rmSync(directory, { recursive: true, force: true });
   }
 });
