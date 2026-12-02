@@ -1,0 +1,29 @@
+name: Actual 26.11 compatibility
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm install --package-lock-only --ignore-scripts --save-exact @actual-app/api@26.11.0
+      - run: npm ci --ignore-scripts
+      - name: Report public dependency changes and relevant upstream code
+        run: |
+          git diff -- package-lock.json
+          sha256sum node_modules/@actual-app/api/dist/index.js
+          grep -n -E 'advanceSchedulesService\(|function closeBudget\(|api/download-budget|scheduled transaction service' node_modules/@actual-app/api/dist/index.js | cut -c1-220
+          grep -F -A45 '["api/download-budget"] = ' node_modules/@actual-app/api/dist/index.js | cut -c1-400
+          grep -F -B10 -A12 'advanceSchedulesService(type ===' node_modules/@actual-app/api/dist/index.js | cut -c1-400
+      - name: Validate patched install and tests
+        run: |
+          npm rebuild better-sqlite3
+          npm run postinstall
+          npm test
