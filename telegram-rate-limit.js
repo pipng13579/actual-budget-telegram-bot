@@ -1,8 +1,14 @@
 import { setTimeout as sleep } from 'node:timers/promises';
+import { safeCode } from './submissions.js';
+
+export function telegramStatus(error) {
+  const code = Number(error?.response?.body?.error_code ?? error?.response?.statusCode);
+  return Number.isInteger(code) && code >= 400 && code <= 599 ? code : null;
+}
 
 export function retryAfterSeconds(error) {
   const body = error?.response?.body;
-  if (Number(body?.error_code ?? error?.response?.statusCode) !== 429) return null;
+  if (telegramStatus(error) !== 429) return null;
   const seconds = Number(body?.parameters?.retry_after);
   // Some proxies omit parameters; never fall back to a tight retry loop.
   return Number.isFinite(seconds) && seconds > 0 ? seconds : 60;
@@ -16,17 +22,23 @@ export function installTelegramRateLimits(bot, {
 } = {}) {
   const normalInterval = bot.options.polling.interval;
   const getUpdates = bot.getUpdates.bind(bot);
+  let pollingFailures = 0;
   // Keep the library's cancellable promise for stopPolling().
   bot.getUpdates = (...args) => getUpdates(...args).then((updates) => {
+    if (pollingFailures) warn(`Telegram getUpdates recovered after ${pollingFailures} failed poll(s).`);
+    pollingFailures = 0;
     bot.options.polling.interval = normalInterval;
     return updates;
   });
   bot.on('polling_error', (error) => {
     const seconds = retryAfterSeconds(error);
-    bot.options.polling.interval = seconds === null ? normalInterval : (seconds + 1) * 1000;
-    if (seconds !== null) {
-      warn(`Telegram getUpdates rate limited; polling resumes in ${seconds + 1}s.`);
-    }
+    pollingFailures++;
+    const backoff = Math.min(30_000, normalInterval * 2 ** Math.min(pollingFailures, 5));
+    const retryMs = seconds === null ? backoff : (seconds + 1) * 1000;
+    bot.options.polling.interval = retryMs;
+    const libraryCode = ['EFATAL', 'ETELEGRAM', 'EPARSE'].includes(error?.code) ? error.code : null;
+    warn(JSON.stringify({ stage: 'telegram-polling', code: safeCode(error), status: telegramStatus(error),
+      libraryCode, failures: pollingFailures, retryMs }));
   });
 
   const sendMessage = bot.sendMessage.bind(bot);
@@ -47,11 +59,17 @@ export function installTelegramRateLimits(bot, {
           return await sendMessage(chatId, ...args);
         } catch (error) {
           const seconds = retryAfterSeconds(error);
-          if (seconds === null) throw error;
-          nextGlobalSend = Math.max(nextGlobalSend, now() + (seconds + 1) * 1000);
-          warn(`Telegram sendMessage rate limited; outgoing messages paused for ${seconds + 1}s.`);
-          // Retry only rejected Telegram sends, never the expense handler.
-          if (attempt >= 3) throw error;
+          if (seconds !== null) {
+            nextGlobalSend = Math.max(nextGlobalSend, now() + (seconds + 1) * 1000);
+            warn(`Telegram sendMessage rate limited; outgoing messages paused for ${seconds + 1}s.`);
+            if (attempt >= 3) throw error;
+          } else {
+            // DNS resolution failed before the request could reach Telegram.
+            if (error?.response || safeCode(error) !== 'EAI_AGAIN' || attempt >= 3) throw error;
+            const retrySeconds = 2 ** (attempt + 1);
+            nextGlobalSend = now() + retrySeconds * 1000;
+            warn(`Telegram sendMessage DNS lookup failed; retrying in ${retrySeconds}s.`);
+          }
         }
       }
     };

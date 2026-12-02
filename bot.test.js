@@ -75,15 +75,45 @@ test('a duplicate undo cannot delete a newer expense', async t => {
 
 test('Telegram reply failure leaves a durable completed submission; replay only replies', async t => {
   const f = fixture(t); const send = f.bot.sendMessage;
+  const errors = t.mock.method(console, 'error', () => {});
   let fail = true;
   f.bot.sendMessage = async (...args) => {
     if (fail && args[1].startsWith('lunch $7.11\n')) { fail = false; throw new Error('reply timed out'); }
     return send(...args);
   };
   await f.dispatch('lunch 7.11', 1);
+  const record = f.journal.all()[0];
+  assert.equal(record.status, 'verified');
+  const delivery = errors.mock.calls.map(call => call.arguments[0]).find(line => line.startsWith('{'));
+  assert.deepEqual(JSON.parse(delivery), { stage: 'telegram-reply', submission: record.id,
+    route: 'user1', outcome: 'failed', code: 'API_ERROR', status: null });
   await f.dispatch('lunch 7.11', 1);
   assert.equal(f.calls.writes, 1);
   assert.equal(f.messages.at(-1).text, 'lunch $7.11\nCategory: Food & Drinks\nAccount: Cash');
+});
+
+test('a delayed /today reply leaves Actual available for another route', async t => {
+  const f = fixture(t);
+  const replyQueued = deferred();
+  const release = deferred();
+  const send = f.bot.sendMessage;
+  f.bot.sendMessage = async (...args) => {
+    if (args[1].startsWith('No expenses today yet')) {
+      replyQueued.resolve();
+      await release.promise;
+    }
+    return send(...args);
+  };
+  const today = f.dispatch('/today', 1);
+  try {
+    await replyQueued.promise;
+    await f.dispatch('lunch 7.11', 2, { chat: { id: 2, type: 'private' }, from: { id: 2 } });
+    assert.equal(f.calls.writes, 1);
+    assert.ok(f.messages.some(message => message.chat === '2' && message.text.startsWith('lunch $7.11')));
+  } finally {
+    release.resolve();
+    await today;
+  }
 });
 
 test('receipt reply failure never tells the user to resend an already written expense', async t => {

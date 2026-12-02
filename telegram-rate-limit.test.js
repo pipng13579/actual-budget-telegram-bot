@@ -65,6 +65,18 @@ test('does not retry ambiguous network errors and keeps queue usable', async () 
   assert.equal(calls.length, 2);
 });
 
+test('retries only the Telegram send when DNS fails before delivery', async () => {
+  let attempts = 0;
+  const error = Object.assign(new Error('getaddrinfo EAI_AGAIN'), { code: 'EFATAL' });
+  const { bot, calls } = fixture(async () => {
+    if (++attempts < 4) throw error;
+    return 'ok';
+  });
+  assert.equal(await bot.sendMessage(123, 'Saved'), 'ok');
+  assert.deepEqual(calls.map(call => call.time), [0, 2000, 6000, 14000]);
+  assert.ok(calls.every(call => call.args[1] === 'Saved'));
+});
+
 test('caps retries and preserves cooldown for the next queued message', async () => {
   let attempts = 0;
   const { bot, calls } = fixture(async () => {
@@ -83,6 +95,33 @@ test('polling backs off and restores normal interval on successful empty respons
   assert.equal(bot.options.polling.interval, 453000);
   await bot.getUpdates({ offset: 42 });
   assert.equal(bot.options.polling.interval, 1000);
+});
+
+test('polling backs off for repeated transport failures, logs safe details and resets after recovery', async () => {
+  const warnings = [];
+  const bot = Object.assign(new EventEmitter(), { options: { polling: { interval: 1000 } },
+    getUpdates: async () => [], sendMessage: async () => {} });
+  installTelegramRateLimits(bot, { warn: message => warnings.push(message) });
+  const dns = Object.assign(new Error('getaddrinfo EAI_AGAIN sensitive.example'), { code: 'EFATAL' });
+  for (const retryMs of [2000, 4000, 8000, 16000, 30000, 30000]) {
+    bot.emit('polling_error', dns);
+    assert.equal(bot.options.polling.interval, retryMs);
+  }
+  assert.deepEqual(JSON.parse(warnings[0]), { stage: 'telegram-polling', code: 'EAI_AGAIN',
+    status: null, libraryCode: 'EFATAL', failures: 1, retryMs: 2000 });
+  assert.ok(warnings.every(message => !message.includes('sensitive.example')));
+  await bot.getUpdates();
+  assert.equal(bot.options.polling.interval, 1000);
+  assert.match(warnings.at(-1), /recovered after 6/);
+
+  const http = Object.assign(new Error('description should stay private'), {
+    code: 'ETELEGRAM', response: { statusCode: 502 },
+  });
+  bot.emit('polling_error', http);
+  assert.deepEqual(JSON.parse(warnings.at(-1)), { stage: 'telegram-polling', code: 'API_ERROR',
+    status: 502, libraryCode: 'ETELEGRAM', failures: 1, retryMs: 2000 });
+  bot.emit('polling_error', limited());
+  assert.equal(bot.options.polling.interval, 453000);
 });
 
 test('handles missing retry_after without treating other errors as rate limits', () => {

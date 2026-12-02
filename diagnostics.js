@@ -1,4 +1,4 @@
-// Host/operator-only. Never uses the running bot's cache or calls sync().
+// Host/operator-only. Remote probes use an isolated cache and Actual's normal download sync.
 import 'dotenv/config';
 import { EventEmitter } from 'node:events';
 import { accessSync, constants, readFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
@@ -8,7 +8,7 @@ import { createRequire } from 'node:module';
 import * as defaultApi from '@actual-app/api';
 import { redactedApi, installApiLogRedaction } from './api-logging.js';
 import { createBotRuntime } from './bot.js';
-import { safeCode } from './submissions.js';
+import { configIdentity, safeCode } from './submissions.js';
 
 const require = createRequire(import.meta.url);
 installApiLogRedaction();
@@ -22,6 +22,10 @@ const value = flag => args[args.indexOf(flag) + 1];
 const route = args.includes('--route') ? value('--route') : null;
 const selected = route ? [budgets[route]].filter(Boolean) : Object.values(budgets);
 if (route && !selected.length) throw new Error('Unknown route; use user1, user2, or family.');
+const reference = args.includes('--reference') ? value('--reference') : null;
+if (args.includes('--reference') && !/^[0-9a-f]{64}$/.test(reference || '')) {
+  throw new Error('--reference requires the full submission reference from the log.');
+}
 const journalDirectory = process.env.BOT_DATA_DIR || (process.env.ACTUAL_DATA_DIR && join(process.env.ACTUAL_DATA_DIR, 'bot-data'));
 const cacheDirectory = process.env.ACTUAL_BUDGET_DATA_DIR || join(process.env.ACTUAL_DATA_DIR || '/tmp/actual-data', 'budgets');
 const accessibility = path => {
@@ -51,8 +55,23 @@ const report = { node: process.version, installedApi: installed, timezone: proce
       counts[r.status] = (counts[r.status] || 0) + 1; return counts;
     }, {}) })) };
 
+const record = reference && records.find(r => r.id === reference && (!route || r.budgetKey === route));
+if (reference) {
+  const configuredBudget = record && budgets[record.budgetKey];
+  const endpoint = process.env.ACTUAL_SERVER_URL;
+  report.reference = record ? { id: reference, route: record.budgetKey, status: record.status,
+    date: record.date ?? null, account: record.accountLabel ?? null,
+    localConfirmed: record.localConfirmed ?? null, syncAcknowledged: record.syncAcknowledged ?? null,
+    targetMatchesCurrentConfig: record.configIdentity && configuredBudget?.syncId && endpoint
+      ? record.configIdentity === configIdentity(endpoint, configuredBudget) : null,
+    transactionIds: record.compacted ? record.transactionIds : record.legs.map(leg => leg.id),
+  } : { id: reference, status: 'not-found' };
+  if (!record) process.exitCode = 1;
+}
+
 if (args.includes('--remote')) {
   if (!route) throw new Error('--remote requires --route user1|user2|family to limit access.');
+  if (reference && !record) throw new Error('Reference not found for this route.');
   if (!process.env.ACTUAL_SERVER_URL || !process.env.ACTUAL_SERVER_PASSWORD || !budgets[route].syncId) {
     throw new Error('Server configuration and route Sync ID are required.');
   }
@@ -68,15 +87,13 @@ if (args.includes('--remote')) {
     const categories = await api.getCategories();
     report.remote = { route, configuredAccountsValid: Object.values(budget.accounts).every(configured =>
       accounts.some(a => a.id === configured.id && !a.closed)), availableCategories: categories.length,
-      source: 'fresh isolated cache; no writes or explicit sync' };
-    if (args.includes('--reference')) {
-      const record = records.find(r => r.id === value('--reference') && r.budgetKey === route);
-      if (!record) throw new Error('Reference not found for this route.');
-      const ids = record.compacted ? record.transactionIds : record.legs.map(l => l.id);
+      source: 'fresh isolated cache loaded from the configured server with Actual download sync' };
+    if (record) {
       report.remote.exactTransactions = [];
-      for (const id of ids) {
-        const result = await api.aqlQuery(api.q('transactions').filter({ id }).select('*').withDead());
-        const row = result.data?.[0];
+      for (const id of report.reference.transactionIds) {
+        const { data } = await api.aqlQuery(api.q('transactions').filter({ id }).select('*').withDead().options({ splits: 'all' }));
+        if (!Array.isArray(data) || data.length > 1) throw new Error('Unexpected transaction query result.');
+        const [row] = data;
         const leg = record.legs.find(l => l.id === id);
         report.remote.exactTransactions.push({ id, state: !row ? 'absent' : row.tombstone ? 'deleted' : 'present',
           originMatches: leg ? row?.imported_id === leg.origin : null,

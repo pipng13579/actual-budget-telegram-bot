@@ -100,12 +100,15 @@ test('sync failure, recovery and post-sync verification have different truthful 
   assert.match(outcomeText(local), /Saved locally/);
   assert.ok(local.nextRetryAt);
   f.api.sync = sync;
-  assert.equal((await f.service.submit(request())).status, 'verified');
+  await f.service.recover({ startup: true });
+  assert.equal(f.journal.get(local.id).status, 'verified');
+  assert.equal(f.events.at(-1).stage, 'post-sync-local-verification');
+  assert.equal(f.events.at(-1).trigger, 'recovery');
   assert.equal(f.calls.writes, 1);
   f.api.sync = async () => { [...f.rows.values()].at(-1).notes = 'changed after sync'; };
   const failed = await f.service.submit(request(2));
   assert.match(outcomeText(failed), /Sync completed, but verification failed/);
-  assert.doesNotMatch(JSON.stringify(f.events), /hawker|synthetic|contains secret|711/);
+  assert.doesNotMatch(JSON.stringify(f.events), /hawker|synthetic|contains secret|"amount":/);
 });
 
 test('validation/open failure has no write and leaves the queue usable', async t => {

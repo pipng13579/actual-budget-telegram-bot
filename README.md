@@ -308,6 +308,13 @@ do not rerun expense writes. After three retries a send still failing is reporte
 in the logs; the queue keeps the cooldown before attempting the next message.
 
 Logs identify `getUpdates` (polling) versus `sendMessage` (outgoing replies).
+Consecutive polling failures back off from 2 to 30 seconds before the next request.
+Polling returns to its normal interval after a successful response and still
+honors Telegram's `retry_after` on 429. Outgoing replies retry temporary DNS lookup
+failures (`EAI_AGAIN`) up to three times.
+Expense, transfer and undo replies also log the submission reference and delivery
+outcome. Telegram HTTP requests have a 45-second timeout. The `/today` query
+releases the Actual budget before it queues its reply.
 Previously polling retried every second even during a Telegram cooldown, and
 outgoing messages were neither paced nor retried. The error alone does not
 identify what initially triggered Telegram's limit.

@@ -57,8 +57,9 @@ results, removed markers or unexpected split/transfer effects require inspection
 New submissions can still proceed. Deleted and undone entries are never recreated.
 
 Normal success requires exact local verification and successful `sync()` resolution
-(which returns `undefined` in 26.7.0). It is **not** independent proof of remote
-browser visibility. Failure before writing, local-only confirmation, unknown write
+(which returns `undefined` in 26.7.0). The `post-sync-local-verification` log
+describes the bot's cache. An independent server check uses a fresh client.
+Failure before writing, local-only confirmation, unknown write
 outcome, and sync acknowledgement followed by verification failure have distinct
 responses. Outcomes persist before replying to Telegram. Reply failures never
 retry monetary operations.
@@ -67,7 +68,9 @@ Known transient network codes receive at most three delayed recovery attempts,
 30/60/120 seconds apart, persisted in the journal. Startup inspects unresolved
 attempts once. Authentication, encryption, configuration and payload failures do
 not enter a continuous retry loop. No promised notification/receipt delivery queue
-exists; background recovery logs its outcome and duplicate delivery can retrieve it.
+exists; background recovery logs `trigger: recovery` and duplicate delivery can
+retrieve the outcome. For interactive submissions, `telegram-reply` logs mark
+queued, delivered, failed, or cancelled replies by submission reference.
 
 ## Actual API compatibility decisions
 
@@ -140,23 +143,25 @@ the journal and may reconcile or duplicate entries. Keep journals/caches intact,
 stop writers, reconcile unresolved identities, and back up before any rollback.
 Pushing source changes does not mean deployment has occurred.
 
-## Read-only diagnostics and historical reconciliation
+## Diagnostics and historical reconciliation
 
 Host/operator-only commands (do not publish their output to another user's chat):
 
 ```sh
 npm run diagnose
+node diagnostics.js --route user1 --reference <full-submission-reference>
 node diagnostics.js --remote --route user1
 node diagnostics.js --remote --route family --reference <full-submission-reference>
 ```
 
 Default diagnostics inspect configuration **presence**, mapping consistency, cache
-accessibility and journal state counts, without initializing Actual. The optional
-remote check uses a new temporary cache in a separate process, one explicitly chosen
-route, and read-only account/category/exact-ID queries. It never calls `sync()` or
-uses/replaces the running cache. It reports installed API/server version where
-obtainable. An absent remote row does not establish that no unsynced local row exists.
-This diagnostic was run offline here; live remote checks remain unperformed.
+accessibility and journal state counts, without initializing Actual. With a
+reference, they also report the saved date, account, target configuration match,
+sync acknowledgement and exact transaction IDs. The optional remote check uses
+a new temporary cache, one explicitly chosen route and Actual's download workflow,
+which runs its normal initial sync and background services. It queries the resulting
+cache and reports the installed API/server version where obtainable. An absent
+remote row can still exist as an unsynced row in the running cache.
 
 Collect the following missing evidence per affected route, with secrets redacted:
 

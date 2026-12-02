@@ -6,7 +6,7 @@ import { Conversations, ConversationMap, isCancellation } from './conversations.
 import { createSubmissionService, submissionId, configIdentity, outcomeText, safeCode } from './submissions.js';
 import { redactedApi, installApiLogRedaction } from './api-logging.js';
 import TelegramBot from 'node-telegram-bot-api';
-import { installTelegramRateLimits, retryAfterSeconds } from './telegram-rate-limit.js';
+import { installTelegramRateLimits, retryAfterSeconds, telegramStatus } from './telegram-rate-limit.js';
 import * as defaultActualApi from '@actual-app/api';
 import {
   parseExpenseText,
@@ -566,6 +566,7 @@ async function getSpendingByCategory(budgetKey, startDate, endDate, accountIds) 
 
 if (validateConfiguration) validateConfig();
 const bot = injectedBot || new TelegramBot(TELEGRAM_BOT_TOKEN, {
+  request: { timeout: 45_000 }, // Allow the 30-second poll to finish and bound a stalled send.
   polling: {
     autoStart: false,
     interval: 1000,
@@ -585,6 +586,23 @@ function setupSubmissions() {
 }
 if (injectedJournal) setupSubmissions();
 
+async function sendSubmissionOutcome(chatId, record, options) {
+  const log = { stage: 'telegram-reply', submission: record.id, route: record.budgetKey };
+  console.log(JSON.stringify({ ...log, outcome: 'queued' }));
+  try {
+    await bot.sendMessage(chatId, outcomeText(record), options);
+    console.log(JSON.stringify({ ...log, outcome: 'delivered' }));
+  } catch (error) {
+    if (isCancellation(error)) {
+      console.log(JSON.stringify({ ...log, outcome: 'cancelled' }));
+    } else {
+      console.error(JSON.stringify({ ...log, outcome: 'failed', code: safeCode(error),
+        status: telegramStatus(error) }));
+    }
+    throw error;
+  }
+}
+
 const cancelWords = /^(?:\/cancel(?:@\w+)?(?:\s.*)?|\/reset(?:@\w+)?(?:\s.*)?|cancel|nevermind|never mind|forget it|forget|nvm|stop|skip|nah|no)$/i;
 
 async function handleUpdate(label, context, args, handler) {
@@ -597,7 +615,7 @@ async function handleUpdate(label, context, args, handler) {
   const prior = journal.event(eventId);
   if (prior) {
     const record = journal.get(prior.submissionId);
-    if (record) await bot.sendMessage(context.chatId, outcomeText(await submissions.submit(record)), removeKeyboard());
+    if (record) await sendSubmissionOutcome(context.chatId, await submissions.submit(record), removeKeyboard());
     else if (prior.status === 'handling' && !pendingExpenses.has(pendingKey(context))) {
       await bot.sendMessage(context.chatId, 'Not added: the earlier conversation was interrupted before submission. Start a new expense.');
     }
@@ -647,10 +665,9 @@ function safeBotHandler(label, handler) {
           const eventId = context && !context.error ? submissionId(originFor(context)) : null;
           const event = eventId && journal?.event(eventId);
           const recorded = eventId && journal?.get(event?.submissionId || event?.undoTarget || eventId);
-          await bot.sendMessage(
-            msg.chat.id,
-            recorded ? outcomeText(recorded) :
-              'Something went wrong before a submission was recorded. You can use /reset to reset the current conversation.'
+          if (recorded) await sendSubmissionOutcome(msg.chat.id, recorded);
+          else await bot.sendMessage(msg.chat.id,
+            'Something went wrong before a submission was recorded. You can use /reset to reset the current conversation.'
           );
         } catch (sendErr) {
           console.error(`Failed to send ${label} error reply:`, safeCode(sendErr));
@@ -666,10 +683,6 @@ function onText(pattern, label, handler) {
 function onMessage(event, label, handler) {
   bot.on(event, safeBotHandler(label, handler));
 }
-
-bot.on('polling_error', (err) => {
-  console.error('Telegram polling error:', safeCode(err));
-});
 
 // node-telegram-bot-api may emit this if it cannot recover an update offset.
 // Registering a listener prevents EventEmitter's default process crash.
@@ -808,7 +821,7 @@ function parseTransfer(text, context) {
 
 async function confirmExpense(context, expense, account) {
   const result = await addToActual(context, expense, account);
-  await bot.sendMessage(context.chatId, outcomeText(result), removeKeyboard());
+  await sendSubmissionOutcome(context.chatId, result, removeKeyboard());
 }
 
 function getPendingExpense(context) {
@@ -1259,9 +1272,10 @@ onText(/\/today/, '/today', async (msg) => {
   const context = await getContextOrReply(msg);
   if (!context) return;
 
+  let reply;
   try {
     const today = localDate();
-    await withBudget(context.budgetKey, async () => {
+    reply = await withBudget(context.budgetKey, async () => {
       const accounts = await actualApi.getAccounts();
       let total = 0;
       const entries = [];
@@ -1277,19 +1291,15 @@ onText(/\/today/, '/today', async (msg) => {
         }
       }
 
-      if (entries.length === 0) {
-        await bot.sendMessage(msg.chat.id, `No expenses today yet in ${context.budget.label}.`);
-      } else {
-        await bot.sendMessage(
-          msg.chat.id,
-          `${context.budget.label} today's expenses:\n\n${entries.join('\n')}\n\nTotal: $${(Math.abs(total) / 100).toFixed(2)}`
-        );
-      }
+      if (entries.length === 0) return `No expenses today yet in ${context.budget.label}.`;
+      return `${context.budget.label} today's expenses:\n\n${entries.join('\n')}\n\nTotal: $${(Math.abs(total) / 100).toFixed(2)}`;
     });
   } catch (err) {
+    if (isCancellation(err)) return;
     console.error('Error fetching today:', safeCode(err));
-    await bot.sendMessage(msg.chat.id, `Failed to fetch today's expenses for ${context.budget.label}.`);
+    reply = `Failed to fetch today's expenses for ${context.budget.label}.`;
   }
+  await bot.sendMessage(msg.chat.id, reply);
 });
 
 onText(/\/month/, '/month', async (msg) => {
@@ -1434,7 +1444,7 @@ onText(/^\/undo(?:@\w+)?\s*$/i, '/undo', async (msg) => {
     return;
   }
   const result = await submissions.undo(last.id, pendingKey(context));
-  await bot.sendMessage(context.chatId, outcomeText(result));
+  await sendSubmissionOutcome(context.chatId, result);
 });
 
 onText(/\/tag(.*)/, '/tag', async (msg) => {
@@ -1700,7 +1710,7 @@ onMessage('message', 'message', async (msg) => {
       { account: transfer.to.id, label: transfer.to.label, amount: Math.round(transfer.amount * 100),
         category: null, description: 'Transfer from ' + transfer.from.label, notes },
     ], 'transfer'));
-    await bot.sendMessage(context.chatId, outcomeText(result));
+    await sendSubmissionOutcome(context.chatId, result);
     return;
   }
 

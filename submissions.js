@@ -22,6 +22,7 @@ export function safeCode(error) {
   if (transientCodes.has(error?.code)) return error.code;
   if (transientCodes.has(error?.cause?.code)) return error.cause.code;
   const message = String(error?.message || '');
+  if (/\bESOCKETTIMEDOUT\b/.test(message)) return 'ETIMEDOUT';
   const networkCode = message.match(/\b(ECONNRESET|ETIMEDOUT|EAI_AGAIN|ECONNREFUSED)\b/)?.[1];
   if (networkCode) return networkCode;
   if (error?.response?.statusCode === 409) return 'TELEGRAM_CONFLICT';
@@ -120,7 +121,7 @@ export function createSubmissionService({ api, journal, withBudget, identityForB
     }
     save(record);
   }
-  async function execute(record) {
+  async function execute(record, trigger = 'submission') {
     if (['verified', 'undone', 'cancelled'].includes(record.status)) return record;
     const started = now();
     record.attempt = (record.attempt || 0) + 1;
@@ -192,7 +193,7 @@ export function createSubmissionService({ api, journal, withBudget, identityForB
         record.syncAcknowledged = true;
         save(record);
         await fault('after-sync', record);
-        stage = 'verification';
+        stage = 'post-sync-local-verification';
         for (const leg of record.legs) {
           const row = await verify(leg);
           if (fingerprint(row) !== leg.fingerprint) fail('TRANSACTION_CHANGED');
@@ -210,7 +211,7 @@ export function createSubmissionService({ api, journal, withBudget, identityForB
       }
       save(record);
     }
-    log({ stage, submission: record.id, route: record.budgetKey, attempt: record.attempt,
+    log({ stage, trigger, submission: record.id, route: record.budgetKey, attempt: record.attempt,
       ids: record.legs.filter(l => l.localConfirmed).map(l => l.id), outcome: record.status,
       code: record.errorCode, durationMs: now() - started });
     return record;
@@ -290,7 +291,7 @@ export function createSubmissionService({ api, journal, withBudget, identityForB
         if (record.status === 'undo_pending') { if (startup) await undoRecord(record); continue; }
         if (['verified', 'undone', 'cancelled'].includes(record.status)) continue;
         if (record.status === 'not_added' && !record.nextRetryAt) continue;
-        if (startup || (record.nextRetryAt && record.nextRetryAt <= now())) await execute(record);
+        if (startup || (record.nextRetryAt && record.nextRetryAt <= now())) await execute(record, 'recovery');
       }
     }),
     drain: () => queue,
