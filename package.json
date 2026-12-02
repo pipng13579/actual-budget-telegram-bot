@@ -11,12 +11,18 @@
     "diagnose": "node diagnostics.js"
   },
   "keywords": [
-    "actual-budget", "telegram-bot", "expense-tracker", "budget",
-    "receipt-scanner", "household-finance", "no-llm", "self-hosted"
+    "actual-budget",
+    "telegram-bot",
+    "expense-tracker",
+    "budget",
+    "receipt-scanner",
+    "household-finance",
+    "no-llm",
+    "self-hosted"
   ],
   "license": "MIT",
   "dependencies": {
-    "@actual-app/api": "26.7.0",
+    "@actual-app/api": "26.11.0",
     "@google-cloud/vision": "^4.3.2",
     "node-telegram-bot-api": "^0.66.0",
     "dotenv": "^16.4.5"

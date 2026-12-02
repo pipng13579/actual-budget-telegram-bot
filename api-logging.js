@@ -9,7 +9,7 @@ export function redactedApi(api) {
   } });
 }
 
-// verbose:false does NOT disable upstream warnings/exceptions in 26.7.0.
+// verbose:false does NOT disable upstream warnings/exceptions in 26.11.0.
 // Async context includes background tasks created during API initialization.
 export function installApiLogRedaction() {
   const originals = {};

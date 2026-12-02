@@ -10,9 +10,9 @@ import { patchSource } from './scripts/patch-actual-api.js';
 test('Actual lifecycle patch is installed, idempotent, and fails closed on source/version drift', () => {
   const require = createRequire(import.meta.url);
   const source = readFileSync(require.resolve('@actual-app/api'), 'utf8');
-  assert.equal(patchSource(source, '26.7.0'), source, 'Run npm ci to install the required lifecycle patch');
+  assert.equal(patchSource(source, '26.11.0'), source, 'Run npm ci to install the required lifecycle patch');
   assert.throws(() => patchSource(source, '26.8.0'), /Reassess/);
-  assert.throws(() => patchSource(source + '\n// drift', '26.7.0'), /Unexpected/);
+  assert.throws(() => patchSource(source + '\n// drift', '26.11.0'), /Unexpected/);
 });
 
 for (const mode of ['switch', 'shutdown']) {

@@ -10,7 +10,7 @@ import { SubmissionJournal } from './submission-journal.js';
 import { createSubmissionService, outcomeText, safeCode } from './submissions.js';
 import { installApiLogRedaction, redactedApi } from './api-logging.js';
 
-test('Actual 26.7.0: non-reconciling insertion, persistent identities, rules and deletion', async () => {
+test('Actual 26.11.0: non-reconciling insertion, persistent identities, rules and deletion', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'telegram-api-test-'));
   try {
     await api.init({ dataDir: directory, verbose: false });
@@ -40,7 +40,7 @@ test('Actual 26.7.0: non-reconciling insertion, persistent identities, rules and
     const recovered = await api.aqlQuery(api.q('transactions').filter({ imported_id: `telegram:test:${ids[0]}` }).select('*').withDead().options({ splits: 'all' }));
     assert.equal(recovered.data[0].id, ids[0]);
     await api.deleteTransaction(ids[0]);
-    // 26.7.0's delete wrapper returns before its asynchronous mutation settles.
+    // 26.11.0's delete wrapper returns before its asynchronous mutation settles.
     for (let attempt = 0; attempt < 20; attempt++) {
       const visible = await api.getTransactions(account, original.date, original.date);
       if (!visible.some(row => row.id === ids[0])) break;
@@ -73,7 +73,7 @@ test('Actual 26.7.0: non-reconciling insertion, persistent identities, rules and
   }
 });
 
-test('Actual 26.7.0: cached budget schema mismatch aborts before the expense write', async t => {
+test('Actual 26.11.0: cached budget schema mismatch aborts before the expense write', async t => {
   const directory = mkdtempSync(join(tmpdir(), 'telegram-budget-open-test-'));
   const warnings = t.mock.method(console, 'warn', () => {});
   t.mock.method(console, 'error', () => {});
@@ -86,13 +86,20 @@ test('Actual 26.7.0: cached budget schema mismatch aborts before the expense wri
     const { id } = (await clientApi.getBudgets()).find(budget => budget.name === 'SYNTHETIC MIGRATION TEST');
     client.db.execQuery('INSERT INTO __migrations__ (id) VALUES (9999999999999)');
     await clientApi.shutdown();
+    // 26.11 accepts a newer additive migration after all known migrations.
+    const reopened = await clientApi.init({ dataDir: directory, verbose: false });
+    await clientApi.loadBudget(id);
+    await clientApi.getAccounts();
+    // Unknown migrations predating the additive-only era are still incompatible.
+    reopened.db.execQuery('INSERT INTO __migrations__ (id) VALUES (1)');
+    await clientApi.shutdown();
     const metadata = join(directory, id, 'metadata.json');
     const syncId = randomUUID();
     writeFileSync(metadata, JSON.stringify({ ...JSON.parse(readFileSync(metadata, 'utf8')), groupId: syncId }));
 
     await clientApi.init({ dataDir: directory, verbose: false });
     const open = () => clientApi.downloadBudget(syncId);
-    await assert.rejects(open, error => error.actualReason === 'out-of-sync-migrations' && safeCode(error) === 'ACTUAL_SCHEMA_MISMATCH');
+    await assert.rejects(open, error => error.code === 'out-of-sync-migrations' && safeCode(error) === 'ACTUAL_SCHEMA_MISMATCH');
 
     const events = [];
     const service = createSubmissionService({ api: clientApi, journal, withBudget: open,

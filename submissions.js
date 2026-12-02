@@ -34,6 +34,7 @@ export function safeCode(error) {
   if (networkCodes.has(error?.code)) return error.code;
   if (networkCodes.has(error?.cause?.code)) return error.cause.code;
   const message = String(error?.message || '');
+  if (actualReasons.has(error?.code)) return actualReasons.get(error.code);
   const actualReason = error?.actualReason ?? (error?.type === 'PostError' ? error.reason
     : message.match(/^(?:Authentication failed: )?([a-z-]+)$/)?.[1]);
   if (actualReasons.has(actualReason)) return actualReasons.get(actualReason);
@@ -184,7 +185,7 @@ export function createSubmissionService({ api, journal, withBudget, identityForB
             stage = 'insert';
             const result = await api.addTransactions(leg.account, [leg.payload], { runTransfers: false, learnCategories: false });
             await fault('after-write', record);
-            // 26.7.0 returns exactly "ok", not IDs. Identity is independently read below.
+            // 26.11.0 returns exactly "ok", not IDs. Identity is independently read below.
             if (result !== 'ok') fail('INVALID_INSERT_RESULT');
             insertedNow = true;
           }

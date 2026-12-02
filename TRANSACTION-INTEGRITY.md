@@ -1,9 +1,13 @@
 # Transaction integrity and recovery
 
-## Verified findings and limits (2026-10-13)
+The bot pins Actual API **26.11.0** to match the deployed Actual client. Its
+install patch preserves the schedule-close guard and checks both budget load
+results. This API version supplies structured error codes directly.
+
+## Historical verification (2026-10-13)
 
 The fetched `origin/main` baseline was `385a430a4bb87089bb6a877e58661cecb6dfb20b`.
-The lockfile and installed Actual API are **26.7.0**. The local test runtime is
+That baseline used Actual API **26.7.0**. The local test runtime was
 Node **24.15.0**; the deployment Dockerfile uses Node **22** (tested as **22.23.3**).
 The Docker image built successfully: **63 tests passed, zero failures/skips**, in
 Node 22.23.3 with networking disabled. `git diff --check` also passed.
@@ -57,7 +61,7 @@ results, removed markers or unexpected split/transfer effects require inspection
 New submissions can still proceed. Deleted and undone entries are never recreated.
 
 Normal success requires exact local verification and successful `sync()` resolution
-(which returns `undefined` in 26.7.0). The `post-sync-local-verification` log
+(which returns `undefined` in 26.11.0). The `post-sync-local-verification` log
 describes the bot's cache. An independent server check uses a fresh client.
 Failure before writing, local-only confirmation, unknown write
 outcome, and sync acknowledgement followed by verification failure have distinct
